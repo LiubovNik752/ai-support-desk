@@ -7,7 +7,7 @@ from app.chat_history import (
     ChatHistoryError,
     SlidingWindowHistory,
 )
-from app.conversation_summary_service import (
+from app.services.conversation_summary_service import (
     ConversationSummaryError,
     ConversationSummaryService,
 )
