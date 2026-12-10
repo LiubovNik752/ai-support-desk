@@ -11,11 +11,11 @@ class Settings(BaseSettings):
     )
     llm_ca_file: FilePath | None = Field(default=None, validation_alias="LLM_CA_FILE")
     base_url: AnyHttpUrl = Field(
-        default="https://api.aistudio.giga.chat/v1", #  https://api.openai.com/v1
+        default="https://api.proxyapi.ru/v1",  # "https://api.aistudio.giga.chat/v1",
         validation_alias="BASE_URL",
     )
     model: str = Field(
-        default="GigaChat-4-708B-A41B", # gpt-6.1-sol
+        default="gpt-4.1", #"GigaChat-4-708B-A41B",
         min_length=1,
         validation_alias="MODEL",
     )
