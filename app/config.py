@@ -57,3 +57,10 @@ class Settings(BaseSettings):
         env_ignore_empty=True, # считает пустые значения отсутствующими
         extra="ignore", # разрешает хранить в .env переменные других инструментов, которые не описаны в этом классе
     )
+
+    tool_max_steps: int = Field(
+        default=3,
+        ge=1,
+        le=5,
+        validation_alias="TOOL_MAX_STEPS"
+    )
