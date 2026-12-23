@@ -1,10 +1,10 @@
 from dataclasses import replace
 from pathlib import Path
 
-from app.files.default_document_extractor import (
+from files.documents.factory import (
     build_default_document_extractor,
 )
-from app.files.document_extraction import (
+from files.documents.extraction import (
     DocumentExtractionError,
     ExtractedDocument,
 )
