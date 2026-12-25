@@ -4,6 +4,7 @@ from dataclasses import dataclass
 import certifi
 from openai import DefaultHttpxClient, OpenAI
 from openai.types.chat import ChatCompletion
+from openai.types.responses import Response
 
 from app.config import Settings
 import openai
@@ -26,6 +27,7 @@ from app.llm.errors import (
 Message = dict[str, Any]
 JsonSchema = dict[str, Any]
 ToolDefinition = dict[str, Any]
+VisionContentPart = dict[str, Any]
 
 
 @dataclass(frozen=True)
@@ -130,6 +132,23 @@ class LLMClient:
         except openai.APIError as error:
             raise self._convert_error(error) from error
 
+    def generate_vision_structured(
+            self,
+            instructions: str,
+            content: list[VisionContentPart],
+            schema_name: str,
+            schema: JsonSchema,
+    ) -> LLMResult:
+        try:
+            return self._generate_vision_structured_once(
+                instructions=instructions,
+                content=content,
+                schema_name=schema_name,
+                schema=schema,
+            )
+        except openai.APIError as error:
+            raise self._convert_error(error) from error
+
     def _generate_once(self, messages: list[Message]) -> LLMResult:
         response = self._client.chat.completions.create(
             model=self._settings.model,
@@ -160,6 +179,36 @@ class LLMClient:
             },
         )
         return self._to_result(response)
+
+    def _generate_vision_structured_once(
+            self,
+            instructions: str,
+            content: list[VisionContentPart],
+            schema_name: str,
+            schema: JsonSchema,
+    ) -> LLMResult:
+        response = self._client.responses.create(
+            model=self._settings.model,
+            instructions=instructions,
+            input=[
+                {
+                    "role": "user",
+                    "content": content,
+                }
+            ],
+            temperature=self._settings.temperature,
+            max_output_tokens=self._settings.max_output_tokens,
+            text={
+                "format": {
+                    "type": "json_schema",
+                    "name": schema_name,
+                    "strict": True,
+                    "schema": schema,
+                }
+            },
+            store=False,
+        )
+        return self._responses_to_result(response)
 
     def _generate_with_tools_once(
             self,
@@ -208,6 +257,58 @@ class LLMClient:
             ),
             completion_tokens=(
                 usage.completion_tokens if usage is not None else None
+            ),
+            total_tokens=(
+                usage.total_tokens if usage is not None else None
+            ),
+            response_id=response.id,
+        )
+
+    @staticmethod
+    def _responses_to_result(response: Response) -> LLMResult:
+        refusal: str | None = None
+
+        for item in response.output:
+            if item.type != "message":
+                continue
+
+            for part in item.content:
+                if part.type == "refusal":
+                    refusal = part.refusal
+                    break
+
+            if refusal is not None:
+                break
+
+        if response.status == "completed":
+            finish_reason = "stop"
+        elif response.status == "incomplete":
+            reason = (
+                response.incomplete_details.reason
+                if response.incomplete_details is not None
+                else None
+            )
+            finish_reason = (
+                "length"
+                if reason == "max_output_tokens"
+                else reason
+            )
+        else:
+            finish_reason = response.status
+
+        usage = response.usage
+
+        return LLMResult(
+            text=response.output_text or None,
+            refusal=refusal,
+            tool_calls=(),
+            model=str(response.model),
+            finish_reason=finish_reason,
+            prompt_tokens=(
+                usage.input_tokens if usage is not None else None
+            ),
+            completion_tokens=(
+                usage.output_tokens if usage is not None else None
             ),
             total_tokens=(
                 usage.total_tokens if usage is not None else None
@@ -337,3 +438,5 @@ class LLMClient:
 
     def close(self) -> None:
         self._client.close()
+
+

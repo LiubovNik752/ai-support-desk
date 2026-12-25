@@ -44,6 +44,7 @@ def print_result(result: DocumentAIResult) -> None:
         f"Промпт: {result.prompt_id}@{result.prompt_version}"
     )
     print(f"Модель: {result.model}")
+    print(f"Запросов к модели: {result.model_calls}")
     print(f"Токенов: {result.total_tokens}")
     print(f"Время: {result.elapsed_seconds:.2f} с")
 
@@ -82,37 +83,17 @@ def main() -> None:
 
         run_case(
             service,
-            "Анализ документа",
+            "Анализ учебного договора",
             DocumentAIRequest(
                 source_path=(
-                    SAMPLE_FILES_ROOT / "return_policy.pdf"
+                        SAMPLE_FILES_ROOT / "service_contract.md"
                 ),
                 question=(
-                    "Какие условия возврата указаны в документе?"
+                    "Перечисли срок действия, стоимость, условия "
+                    "приостановки обслуживания и расторжения. "
+                    "Не давай юридическую оценку."
                 ),
-            ),
-        )
-
-        run_case(
-            service,
-            "Анализ таблицы",
-            DocumentAIRequest(
-                source_path=(
-                    SAMPLE_FILES_ROOT / "support_requests.xlsx"
-                ),
-                question=(
-                    "Какие категории обрабатываются дольше всего?"
-                ),
-                sheet_name="Requests",
-                table_plan=TableAnalysisPlan(
-                    columns=(
-                        "category",
-                        "resolution_hours",
-                    ),
-                    group_by="category",
-                    operation="mean",
-                    value_column="resolution_hours",
-                ),
+                require_human_review=True,
             ),
         )
     finally:
@@ -121,4 +102,3 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-    
