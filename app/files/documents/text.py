@@ -1,6 +1,6 @@
 import re
 
-from files.documents.extraction import (
+from app.files.documents.extraction import (
     DocumentPart,
     DocumentReadError,
     ExtractedDocument,

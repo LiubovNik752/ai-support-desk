@@ -1,14 +1,14 @@
 from dataclasses import replace
 from pathlib import Path
 
-from files.tables.factory import (
+from app.files.tables.factory import (
     build_default_table_extractor,
 )
-from files.tables.analysis import (
+from app.files.tables.analysis import (
     TableAnalysisError,
     TableAnalyzer,
 )
-from files.tables.extraction import (
+from app.files.tables.extraction import (
     ExtractedTable,
     TableExtractionError,
     TableExtractionPolicy,

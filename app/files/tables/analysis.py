@@ -3,7 +3,7 @@ from typing import Literal
 
 import pandas as pd
 
-from files.tables.extraction import ExtractedTable
+from app.files.tables.extraction import ExtractedTable
 
 
 AggregationOperation = Literal[

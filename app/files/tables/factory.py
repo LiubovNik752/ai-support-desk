@@ -1,6 +1,6 @@
-from files.tables.csv import CsvTableExtractor
-from files.tables.excel import ExcelTableExtractor
-from files.tables.extraction import (
+from app.files.tables.csv import CsvTableExtractor
+from app.files.tables.excel import ExcelTableExtractor
+from app.files.tables.extraction import (
     TableExtractionPolicy,
     TableExtractor,
 )
