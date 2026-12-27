@@ -21,7 +21,7 @@ class DocumentContextTooLargeError(DocumentAIContextError):
 @dataclass(frozen=True)
 class PreparedFileContext:
     source_name: str
-    source_kind: FileKind
+    source_kind: FileKind | str
     content: str
     references: tuple[str, ...]
     warnings: tuple[str, ...]
@@ -30,11 +30,16 @@ class PreparedFileContext:
 @dataclass(frozen=True)
 class DocumentContextPolicy:
     max_characters: int = 24_000
+    max_documents: int = 2
 
     def __post_init__(self) -> None:
         if self.max_characters <= 0:
             raise ValueError(
                 "max_characters должен быть больше нуля."
+            )
+        if self.max_documents < 2:
+            raise ValueError(
+                "max_documents должен быть не меньше двух."
             )
 
 
@@ -85,6 +90,75 @@ class DocumentContextPreparer:
             content=content,
             references=tuple(dict.fromkeys(references)),
             warnings=document.warnings,
+        )
+
+    def prepare_many(
+        self,
+        documents: tuple[ExtractedDocument, ...],
+    ) -> PreparedFileContext:
+        if len(documents) < 2:
+            raise DocumentAIContextError(
+                "Для сравнения нужны минимум два документа."
+            )
+        if len(documents) > self._policy.max_documents:
+            raise DocumentAIContextError(
+                "Передано слишком много документов."
+            )
+
+        blocks: list[str] = []
+        references: list[str] = []
+        source_names: list[str] = []
+        warnings: list[str] = []
+
+        for document_index, document in enumerate(
+            documents,
+            start=1,
+        ):
+            source_name = " ".join(
+                document.metadata.original_name.split()
+            )
+            source_names.append(source_name)
+            warnings.extend(document.warnings)
+            blocks.append(
+                f"[document:{document_index}]\n"
+                f"Имя файла: {source_name}"
+            )
+
+            for part in document.parts:
+                values: list[str] = []
+                if part.section_title is not None:
+                    values.append(part.section_title)
+                if part.text:
+                    values.append(part.text)
+
+                if not values:
+                    continue
+
+                reference = (
+                    f"document:{document_index}/{part.reference}"
+                )
+                blocks.append(
+                    f"[source:{reference}]\n"
+                    + "\n".join(values)
+                )
+                references.append(reference)
+
+        content = "\n\n".join(blocks).strip()
+        if not content:
+            raise DocumentAIContextError(
+                "Не удалось подготовить документы."
+            )
+        if len(content) > self._policy.max_characters:
+            raise DocumentContextTooLargeError(
+                "Документы слишком большие для сравнения целиком."
+            )
+
+        return PreparedFileContext(
+            source_name=", ".join(source_names),
+            source_kind="multiple_documents",
+            content=content,
+            references=tuple(dict.fromkeys(references)),
+            warnings=tuple(dict.fromkeys(warnings)),
         )
 
 
@@ -208,4 +282,3 @@ class TableContextPreparer:
             warnings=tuple(dict.fromkeys(warnings)),
         )
 
-    

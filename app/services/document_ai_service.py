@@ -85,6 +85,7 @@ class DocumentAIRequest:
     sheet_name: str | None = None
     table_plan: TableAnalysisPlan | None = None
     document_references: tuple[str, ...] | None = None
+    additional_document_paths: tuple[Path, ...] = ()
     additional_image_paths: tuple[Path, ...] = ()
     require_human_review: bool = False
 
@@ -213,6 +214,10 @@ class DocumentAIService:
         validated = self._validator.validate(request.source_path)
 
         if validated.kind in IMAGE_KINDS:
+            if request.additional_document_paths:
+                raise DocumentAIInputError(
+                    "Документы нельзя добавить к изображению."
+                )
             return self._prepare_images(validated, request)
 
         if request.additional_image_paths:
@@ -221,12 +226,71 @@ class DocumentAIService:
                 "только вместе с основным изображением."
             )
 
+        if request.additional_document_paths:
+            if validated.kind not in DOCUMENT_KINDS:
+                raise DocumentAIInputError(
+                    "Сравнивать можно только текстовые документы."
+                )
+            return self._prepare_documents(validated, request)
+
         with self._storage.stage(validated) as temporary_path:
             staged_file = self._validate_staged_file(
                 validated,
                 temporary_path,
             )
             return self._prepare_context(staged_file, request)
+
+    def _prepare_documents(
+        self,
+        first_file: ValidatedFile,
+        request: DocumentAIRequest,
+    ) -> PreparedFileContext:
+        if request.sheet_name is not None:
+            raise DocumentAIInputError(
+                "Для сравнения документов нельзя выбирать лист."
+            )
+        if request.table_plan is not None:
+            raise DocumentAIInputError(
+                "Для сравнения документов не нужен табличный план."
+            )
+        if request.document_references is not None:
+            raise DocumentAIInputError(
+                "В этом сценарии документы сравниваются целиком."
+            )
+
+        validated_files = [first_file]
+        known_paths = {first_file.path}
+
+        for path in request.additional_document_paths:
+            additional = self._validator.validate(path)
+            if additional.kind not in DOCUMENT_KINDS:
+                raise DocumentAIInputError(
+                    "Все дополнительные файлы должны быть "
+                    "документами TXT, Markdown, PDF или DOCX."
+                )
+            if additional.path in known_paths:
+                raise DocumentAIInputError(
+                    "Один документ нельзя сравнивать с самим собой."
+                )
+
+            known_paths.add(additional.path)
+            validated_files.append(additional)
+
+        documents = []
+
+        for validated in validated_files:
+            with self._storage.stage(validated) as temporary_path:
+                staged_file = self._validate_staged_file(
+                    validated,
+                    temporary_path,
+                )
+                documents.append(
+                    self._document_extractor.extract(staged_file)
+                )
+
+        return self._document_context_preparer.prepare_many(
+            tuple(documents)
+        )
 
     def _prepare_images(
         self,

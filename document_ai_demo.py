@@ -1,6 +1,7 @@
 from pathlib import Path
 
 from pydantic import ValidationError
+import json
 
 from app.application import build_document_ai_service
 from app.config import Settings
@@ -48,18 +49,51 @@ def print_result(result: DocumentAIResult) -> None:
     print(f"Токенов: {result.total_tokens}")
     print(f"Время: {result.elapsed_seconds:.2f} с")
 
+def print_json_report(result: DocumentAIResult) -> None:
+    report = {
+        "source": {
+            "name": result.source_name,
+            "kind": str(result.source_kind),
+            "warnings": list(result.warnings),
+        },
+        "analysis": result.analysis.model_dump(mode="json"),
+        "generation": {
+            "model": result.model,
+            "prompt_id": result.prompt_id,
+            "prompt_version": result.prompt_version,
+            "model_calls": result.model_calls,
+            "prompt_tokens": result.prompt_tokens,
+            "completion_tokens": result.completion_tokens,
+            "total_tokens": result.total_tokens,
+            "elapsed_seconds": round(result.elapsed_seconds, 2),
+            "response_id": result.response_id,
+        },
+    }
+
+    print("\nСтруктурированный JSON-отчёт")
+    print(
+        json.dumps(
+            report,
+            ensure_ascii=False,
+            indent=2,
+        )
+    )
+
 def run_case(
     service: DocumentAIService,
     title: str,
     request: DocumentAIRequest,
-) -> None:
+) -> DocumentAIResult | None:
     print(f"\n{title}")
 
     try:
         result = service.analyze(request)
         print_result(result)
+        return result
     except DocumentAIServiceError as error:
         print(f"Анализ не выполнен: {error}")
+        return None
+
 
 def main() -> None:
     try:
@@ -81,21 +115,27 @@ def main() -> None:
             allowed_root=SAMPLE_FILES_ROOT,
         )
 
-        run_case(
+        comparison_result = run_case(
             service,
-            "Анализ учебного договора",
+            "Сравнение двух версий документа",
             DocumentAIRequest(
                 source_path=(
-                        SAMPLE_FILES_ROOT / "service_contract.md"
+                        SAMPLE_FILES_ROOT / "return_policy_v1.md"
+                ),
+                additional_document_paths=(
+                    SAMPLE_FILES_ROOT / "return_policy_v2.md",
                 ),
                 question=(
-                    "Перечисли срок действия, стоимость, условия "
-                    "приостановки обслуживания и расторжения. "
-                    "Не давай юридическую оценку."
+                    "Сравни две версии правил возврата. "
+                    "Перечисли только подтверждённые изменения "
+                    "в сроках и необходимых сведениях."
                 ),
                 require_human_review=True,
             ),
         )
+
+        if comparison_result is not None:
+            print_json_report(comparison_result)
     finally:
         llm_client.close()
 
