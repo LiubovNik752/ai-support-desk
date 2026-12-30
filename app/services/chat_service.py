@@ -3,6 +3,8 @@ from threading import Lock
 from time import perf_counter
 from collections.abc import Generator
 import json
+from uuid import uuid4
+from typing import Literal
 
 from app.chat_history import (
     ChatHistoryError,
@@ -20,6 +22,14 @@ from app.tools.execution import ToolAuditRecord
 
 
 class ChatServiceError(RuntimeError):
+    pass
+
+
+class ChatSessionNotFoundError(ChatServiceError):
+    pass
+
+
+class ChatSessionConflictError(ChatServiceError):
     pass
 
 
@@ -44,6 +54,7 @@ class ChatReply:
     response_ids: tuple[str, ...]
     tool_calls_count: int
     tool_names: tuple[str, ...]
+    requires_confirmation: bool
 
 
 @dataclass(frozen=True)
@@ -63,6 +74,21 @@ class ChatStreamCompleted:
 
 
 ChatStreamEvent = ChatTextDelta | ChatStreamCompleted
+
+
+@dataclass(frozen=True)
+class ChatHistoryMessage:
+    role: Literal["user", "assistant"]
+    content: str
+
+
+@dataclass(frozen=True)
+class ChatSessionSnapshot:
+    session_id: str
+    messages: tuple[ChatHistoryMessage, ...]
+    history_messages: int
+    has_summary: bool
+    pending_confirmation: bool
 
 
 @dataclass
@@ -89,6 +115,27 @@ class ChatService:
         self._sessions: dict[str, ChatSession] = {}
         self._sessions_lock = Lock()
 
+    def create_session(self) -> str:
+        session_id = uuid4().hex
+
+        with self._sessions_lock:
+            self._sessions[session_id] = ChatSession()
+
+        return session_id
+
+    def get_session(
+            self,
+            session_id: str,
+    ) -> ChatSessionSnapshot:
+        session_key = self._normalize_session_id(session_id)
+        session = self._require_session(session_key)
+
+        with session.lock:
+            return self._build_session_snapshot(
+                session_key,
+                session,
+            )
+
     def reply(self, session_id: str, user_text: str) -> ChatReply:
         result: ChatReply | None = None
 
@@ -114,13 +161,13 @@ class ChatService:
         if not text:
             raise ChatServiceError("Сообщение не должно быть пустым.")
 
-        session = self._get_or_create_session(session_key)
+        session = self._require_session(session_key)
 
         with session.lock:
             if session.pending_confirmation_id is not None:
-                raise ChatServiceError(
-                    "Сначала подтвердите действие командой "
-                    "/confirm или отмените его командой /cancel."
+                raise ChatSessionConflictError(
+                    "Сначала подтвердите или отмените "
+                    "подготовленное действие."
                 )
             developer_message = self._build_developer_message()
             user_message = self._build_user_message(text)
@@ -226,6 +273,7 @@ class ChatService:
                 tool_names=loop_result.tool_names,
                 summary_updated=summary_updated,
                 has_summary=session.summary is not None,
+                requires_confirmation=(loop_result.confirmation is not None),
             )
 
         yield ChatStreamCompleted(result=result)
@@ -235,12 +283,12 @@ class ChatService:
         session_id: str,
     ) -> ToolActionReply:
         session_key = self._normalize_session_id(session_id)
-        session = self._get_or_create_session(session_key)
+        session = self._require_session(session_key)
 
         with session.lock:
             confirmation_id = session.pending_confirmation_id
             if confirmation_id is None:
-                raise ChatServiceError(
+                raise ChatSessionConflictError(
                     "В этой сессии нет действия для подтверждения."
                 )
 
@@ -289,12 +337,12 @@ class ChatService:
         session_id: str,
     ) -> ToolActionReply:
         session_key = self._normalize_session_id(session_id)
-        session = self._get_or_create_session(session_key)
+        session = self._require_session(session_key)
 
         with session.lock:
             confirmation_id = session.pending_confirmation_id
             if confirmation_id is None:
-                raise ChatServiceError(
+                raise ChatSessionConflictError(
                     "В этой сессии нет действия для отмены."
                 )
 
@@ -322,14 +370,9 @@ class ChatService:
             )
             return ToolActionReply(text=text, audit=audit)
 
-    def reset_session(self, session_id: str) -> None:
+    def clear_session(self, session_id: str) -> None:
         session_key = self._normalize_session_id(session_id)
-
-        with self._sessions_lock:
-            session = self._sessions.get(session_key)
-
-        if session is None:
-            return
+        session = self._require_session(session_key)
 
         with session.lock:
             confirmation_id = session.pending_confirmation_id
@@ -343,16 +386,96 @@ class ChatService:
             except ToolLoopError:
                 pass
 
-    def _get_or_create_session(
-        self,
-        session_id: str,
+    def delete_session(self, session_id: str) -> None:
+        session_key = self._normalize_session_id(session_id)
+
+        with self._sessions_lock:
+            session = self._sessions.pop(session_key, None)
+
+        if session is None:
+            raise ChatSessionNotFoundError(
+                "Чат-сессия не найдена."
+            )
+
+        with session.lock:
+            confirmation_id = session.pending_confirmation_id
+            session.pending_confirmation_id = None
+            session.messages.clear()
+            session.summary = None
+
+        if confirmation_id is not None:
+            try:
+                self._tool_loop.cancel(confirmation_id)
+            except ToolLoopError:
+                pass
+
+    def _require_session(
+            self,
+            session_id: str,
     ) -> ChatSession:
         with self._sessions_lock:
             session = self._sessions.get(session_id)
-            if session is None:
-                session = ChatSession()
-                self._sessions[session_id] = session
-            return session
+
+        if session is None:
+            raise ChatSessionNotFoundError(
+                "Чат-сессия не найдена."
+            )
+
+        return session
+
+    @classmethod
+    def _build_session_snapshot(
+            cls,
+            session_id: str,
+            session: ChatSession,
+    ) -> ChatSessionSnapshot:
+        messages: list[ChatHistoryMessage] = []
+
+        for message in session.messages:
+            role = message["role"]
+            content = message.get("content")
+
+            if role not in {"user", "assistant"}:
+                continue
+            if not isinstance(content, str):
+                continue
+
+            messages.append(
+                ChatHistoryMessage(
+                    role=role,
+                    content=cls._to_public_content(
+                        role,
+                        content,
+                    ),
+                )
+            )
+
+        return ChatSessionSnapshot(
+            session_id=session_id,
+            messages=tuple(messages),
+            history_messages=len(messages),
+            has_summary=session.summary is not None,
+            pending_confirmation=(
+                    session.pending_confirmation_id is not None
+            ),
+        )
+
+    @staticmethod
+    def _to_public_content(
+            role: Literal["user", "assistant"],
+            content: str,
+    ) -> str:
+        prefix = "<customer_message>\n"
+        suffix = "\n</customer_message>"
+
+        if (
+                role == "user"
+                and content.startswith(prefix)
+                and content.endswith(suffix)
+        ):
+            return content[len(prefix):-len(suffix)]
+
+        return content
 
     @staticmethod
     def _normalize_session_id(session_id: str) -> str:

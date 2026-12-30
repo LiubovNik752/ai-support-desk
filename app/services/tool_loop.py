@@ -206,8 +206,7 @@ class BoundedToolLoop:
             "Подготовлено действие, которое изменяет данные.\n"
             f"Инструмент: {request.tool_name}\n"
             f"Аргументы: {request.arguments_json}\n"
-            "Введите /confirm для выполнения "
-            "или /cancel для отмены."
+            "Действие ожидает подтверждения пользователя."
         )
 
     @staticmethod
