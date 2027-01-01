@@ -82,6 +82,7 @@ class DocumentAIModelError(DocumentAIServiceError):
 class DocumentAIRequest:
     source_path: Path
     question: str
+    declared_media_type: str | None = None
     sheet_name: str | None = None
     table_plan: TableAnalysisPlan | None = None
     document_references: tuple[str, ...] | None = None
@@ -211,7 +212,10 @@ class DocumentAIService:
             | PreparedDocumentBatch
             | PreparedImageBatch
     ):
-        validated = self._validator.validate(request.source_path)
+        validated = self._validator.validate(
+            request.source_path,
+            declared_media_type=request.declared_media_type,
+        )
 
         if validated.kind in IMAGE_KINDS:
             if request.additional_document_paths:

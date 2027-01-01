@@ -50,6 +50,11 @@ class Settings(BaseSettings):
         default="development",
         validation_alias="APP_ENV",
     )
+    file_max_size_bytes: int = Field(
+        default=10 * 1_024 * 1_024,
+        gt=0,
+        validation_alias="FILE_MAX_SIZE_BYTES",
+    )
 
     model_config = SettingsConfigDict(
         env_file=Path(__file__).resolve().parents[1] / ".env",

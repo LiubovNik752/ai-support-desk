@@ -6,6 +6,7 @@ from app.api.routes.support_requests import router as support_requests_router
 from app.api.errors import register_error_handlers
 from app.api.middleware import add_request_id
 from app.api.routes.chat import router as chat_router
+from app.api.routes.documents import router as documents_router
 
 
 def create_api() -> FastAPI:
@@ -19,6 +20,7 @@ def create_api() -> FastAPI:
     application.include_router(health_router)
     application.include_router(support_requests_router)
     application.include_router(chat_router)
+    application.include_router(documents_router)
     return application
 
 
