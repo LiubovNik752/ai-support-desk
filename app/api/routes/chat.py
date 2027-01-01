@@ -1,24 +1,34 @@
 from typing import Annotated
-from fastapi import APIRouter, Depends, Response, status
+from fastapi import APIRouter, Depends, Request, Response, status
+from fastapi.responses import StreamingResponse
 
+from app.api.sse import encode_sse
 from app.application import ApplicationContainer
 from app.api.dependencies import get_container
 from app.api.errors import ApiError
 from app.api.schemas.common import TokenUsageResponse
-from app.api.schemas.errors import ErrorResponse
 from app.api.schemas.chat import (
     ChatHistoryMessageResponse,
     ChatReplyRequest,
     ChatReplyResponse,
     ChatSessionCreatedResponse,
     ChatSessionResponse,
+    ChatStreamDeltaResponse,
     ToolActionResponse,
+)
+from app.api.schemas.errors import (
+    ErrorContentResponse,
+    ErrorResponse,
 )
 from app.services.chat_service import (
     ChatServiceError,
     ChatSessionConflictError,
     ChatSessionNotFoundError,
+    ChatStreamCompleted,
+    ChatTextDelta,
 )
+from collections.abc import AsyncGenerator
+from starlette.concurrency import iterate_in_threadpool
 
 
 router = APIRouter(tags=["chat"])
@@ -157,6 +167,222 @@ def reply_to_chat(
         summary_updated=result.summary_updated,
         has_summary=result.has_summary,
     )
+
+@router.post(
+    "/chat/sessions/{session_id}/messages/stream",
+    responses={
+        404: {
+            "model": ErrorResponse,
+            "description": "Чат-сессия не найдена.",
+        },
+        409: {
+            "model": ErrorResponse,
+            "description": (
+                "Состояние сессии не позволяет "
+                "отправить сообщение."
+            ),
+        },
+        422: {
+            "model": ErrorResponse,
+            "description": "Запрос не прошёл проверку.",
+        },
+    },
+)
+def stream_chat_reply(
+        session_id: str,
+        payload: ChatReplyRequest,
+        request: Request,
+        container: Annotated[
+            ApplicationContainer,
+            Depends(get_container),
+        ],
+) -> StreamingResponse:
+    try:
+        session = container.chat_service.get_session(session_id)
+    except ChatSessionNotFoundError as error:
+        raise ApiError(
+            status_code=status.HTTP_404_NOT_FOUND,
+            code="chat_session_not_found",
+            message="Чат-сессия не найдена.",
+        ) from error
+
+    if session.pending_confirmation:
+        raise ApiError(
+            status_code=status.HTTP_409_CONFLICT,
+            code="chat_session_conflict",
+            message=(
+                "Сначала подтвердите или отмените "
+                "подготовленное действие."
+            ),
+        )
+
+    events = _stream_chat_events(
+        request=request,
+        session_id=session_id,
+        message=payload.message,
+        container=container,
+    )
+    return StreamingResponse(
+        events,
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+@router.post(
+    "/chat/sessions/{session_id}/messages/stream",
+    responses={
+        404: {
+            "model": ErrorResponse,
+            "description": "Чат-сессия не найдена.",
+        },
+        409: {
+            "model": ErrorResponse,
+            "description": (
+                "Состояние сессии не позволяет "
+                "отправить сообщение."
+            ),
+        },
+        422: {
+            "model": ErrorResponse,
+            "description": "Запрос не прошёл проверку.",
+        },
+    },
+)
+def stream_chat_reply(
+        session_id: str,
+        payload: ChatReplyRequest,
+        request: Request,
+        container: Annotated[
+            ApplicationContainer,
+            Depends(get_container),
+        ],
+) -> StreamingResponse:
+    try:
+        session = container.chat_service.get_session(session_id)
+    except ChatSessionNotFoundError as error:
+        raise ApiError(
+            status_code=status.HTTP_404_NOT_FOUND,
+            code="chat_session_not_found",
+            message="Чат-сессия не найдена.",
+        ) from error
+
+    if session.pending_confirmation:
+        raise ApiError(
+            status_code=status.HTTP_409_CONFLICT,
+            code="chat_session_conflict",
+            message=(
+                "Сначала подтвердите или отмените "
+                "подготовленное действие."
+            ),
+        )
+
+    events = _stream_chat_events(
+        request=request,
+        session_id=session_id,
+        message=payload.message,
+        container=container,
+    )
+    return StreamingResponse(
+        events,
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+async def _stream_chat_events(
+        request: Request,
+        session_id: str,
+        message: str,
+        container: ApplicationContainer,
+) -> AsyncGenerator[str, None]:
+    stream = container.chat_service.stream_reply(
+        session_id=session_id,
+        user_text=message,
+    )
+
+    try:
+        async for event in iterate_in_threadpool(stream):
+            if await request.is_disconnected():
+                break
+            if isinstance(event, ChatTextDelta):
+                yield encode_sse(
+                    "delta",
+                    ChatStreamDeltaResponse(text=event.text),
+                )
+                continue
+
+            if isinstance(event, ChatStreamCompleted):
+                result = event.result
+                yield encode_sse(
+                    "completed",
+                    ChatReplyResponse(
+                        text=result.text,
+                        session_id=result.session_id,
+                        history_messages=result.history_messages,
+                        model=result.model,
+                        prompt_id=result.prompt_id,
+                        prompt_version=result.prompt_version,
+                        elapsed_seconds=result.elapsed_seconds,
+                        usage=TokenUsageResponse(
+                            prompt_tokens=result.prompt_tokens,
+                            completion_tokens=(
+                                result.completion_tokens
+                            ),
+                            total_tokens=result.total_tokens,
+                        ),
+                        tool_calls_count=result.tool_calls_count,
+                        tool_names=list(result.tool_names),
+                        requires_confirmation=(
+                            result.requires_confirmation
+                        ),
+                        summary_updated=result.summary_updated,
+                        has_summary=result.has_summary,
+                    ),
+                )
+
+    except ChatSessionNotFoundError:
+        yield _stream_error(
+            request=request,
+            code="chat_session_not_found",
+            message="Чат-сессия не найдена.",
+        )
+    except ChatSessionConflictError as error:
+        yield _stream_error(
+            request=request,
+            code="chat_session_conflict",
+            message=str(error),
+        )
+    except ChatServiceError:
+        yield _stream_error(
+            request=request,
+            code="chat_stream_failed",
+            message="Не удалось завершить потоковый ответ.",
+        )
+    finally:
+        stream.close()
+
+def _stream_error(
+        request: Request,
+        code: str,
+        message: str,
+) -> str:
+    payload = ErrorResponse(
+        error=ErrorContentResponse(
+            code=code,
+            message=message,
+            request_id=getattr(
+                request.state,
+                "request_id",
+                "unknown",
+            ),
+        )
+    )
+    return encode_sse("error", payload)
 
 @router.delete(
     "/chat/sessions/{session_id}/messages",

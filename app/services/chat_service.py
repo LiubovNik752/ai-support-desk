@@ -15,7 +15,12 @@ from app.services.conversation_summary_service import (
     ConversationSummaryService,
 )
 from app.llm.client import (Message,)
-from app.services.tool_loop import BoundedToolLoop, ToolLoopError
+from app.services.tool_loop import (
+    BoundedToolLoop,
+    ToolLoopError,
+    ToolLoopStreamCompleted,
+    ToolLoopTextDelta,
+)
 from app.prompts.support_chat import SUPPORT_CHAT_PROMPT
 from app.prompts.template import PromptTemplate
 from app.tools.execution import ToolAuditRecord
@@ -224,12 +229,24 @@ class ChatService:
                     ) from error
 
             try:
-                loop_result = self._tool_loop.run(prepared.messages)
+                loop_completed: ToolLoopStreamCompleted | None = None
+
+                for event in self._tool_loop.stream(prepared.messages):
+                    if isinstance(event, ToolLoopTextDelta):
+                        yield ChatTextDelta(text=event.text)
+                    else:
+                        loop_completed = event
             except ToolLoopError as error:
                 raise ChatServiceError(
                     f"Не удалось получить ответ: {error}"
                 ) from error
 
+            if loop_completed is None:
+                raise ChatServiceError(
+                    "Поток завершился без итогового результата."
+                )
+
+            loop_result = loop_completed.result
             elapsed_seconds = perf_counter() - started_at
             reply_text = self._validate_reply(loop_result.text)
 
@@ -237,8 +254,6 @@ class ChatService:
                 session.pending_confirmation_id = (
                     loop_result.confirmation.confirmation_id
                 )
-
-            yield ChatTextDelta(text=reply_text)
 
             assistant_message: Message = {
                 "role": "assistant",

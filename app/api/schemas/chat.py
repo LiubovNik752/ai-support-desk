@@ -13,6 +13,10 @@ class ChatReplyRequest(BaseModel):
     message: str = Field(min_length=1, max_length=10_000)
 
 
+class ChatStreamDeltaResponse(BaseModel):
+    text: str
+
+
 class ChatSessionCreatedResponse(BaseModel):
     session_id: str
 

@@ -1,7 +1,15 @@
 from dataclasses import dataclass
 from typing import Literal, Protocol
 
-from app.llm.client import LLMResult, Message, ToolCall, ToolDefinition
+from app.llm.client import (
+    LLMResult,
+    LLMStreamCompleted,
+    LLMStreamEvent,
+    LLMTextDelta,
+    Message,
+    ToolCall,
+    ToolDefinition,
+)
 from app.llm.errors import LLMClientError
 from app.tools.execution import (
     ToolAuditRecord,
@@ -13,6 +21,7 @@ from app.tools.execution import (
     ToolExecutor,
 )
 from app.tools.registry import ToolRegistry
+from collections.abc import Generator
 
 
 class ToolCallingClient(Protocol):
@@ -22,6 +31,14 @@ class ToolCallingClient(Protocol):
         tools: list[ToolDefinition],
         tool_choice: Literal["auto", "none"] = "auto",
     ) -> LLMResult:
+        ...
+
+    def stream(
+            self,
+            messages: list[Message],
+            tools: list[ToolDefinition] | None = None,
+            tool_choice: Literal["auto", "none"] = "auto",
+    ) -> Generator[LLMStreamEvent, None, None]:
         ...
 
 
@@ -56,6 +73,19 @@ class ToolLoopResult:
     tool_names: tuple[str, ...]
     audit_records: tuple[ToolAuditRecord, ...]
     confirmation: ToolConfirmationRequest | None
+
+
+@dataclass(frozen=True)
+class ToolLoopTextDelta:
+    text: str
+
+
+@dataclass(frozen=True)
+class ToolLoopStreamCompleted:
+    result: ToolLoopResult
+
+
+ToolLoopStreamEvent = ToolLoopTextDelta | ToolLoopStreamCompleted
 
 
 class BoundedToolLoop:
@@ -98,66 +128,144 @@ class BoundedToolLoop:
             raise ToolLoopError(str(error)) from error
 
     def run(self, messages: list[Message]) -> ToolLoopResult:
+        completed: ToolLoopStreamCompleted | None = None
+
+        for event in self.stream(messages):
+            if isinstance(event, ToolLoopStreamCompleted):
+                completed = event
+
+        if completed is None:
+            raise ToolLoopProtocolError(
+                "Поток завершился без итогового результата."
+            )
+
+        return completed.result
+
+    def stream(
+            self,
+            messages: list[Message],
+    ) -> Generator[ToolLoopStreamEvent, None, None]:
         conversation = list(messages)
         llm_results: list[LLMResult] = []
         tool_names: list[str] = []
         audit_records: list[ToolAuditRecord] = []
 
         for step in range(1, self._max_steps + 1):
+            text_parts: list[str] = []
+            completed: LLMStreamCompleted | None = None
+
             try:
-                result = self._client.generate_with_tools(
+                events = self._client.stream(
                     messages=conversation,
                     tools=self._registry.api_schemas(),
                     tool_choice="auto",
                 )
-            except LLMClientError as error:
-                raise ToolLoopError(f"Не удалось обратиться к модели: {error}") from error
 
+                try:
+                    for event in events:
+                        if isinstance(event, LLMTextDelta):
+                            text_parts.append(event.text)
+                            yield ToolLoopTextDelta(text=event.text)
+                        else:
+                            completed = event
+                finally:
+                    events.close()
+            except LLMClientError as error:
+                raise ToolLoopError(
+                    f"Не удалось обратиться к модели: {error}"
+                ) from error
+
+            if completed is None:
+                raise ToolLoopProtocolError(
+                    "Поток модели завершился без итогового события."
+                )
+
+            result = LLMResult(
+                text="".join(text_parts) or None,
+                refusal=completed.refusal,
+                tool_calls=completed.tool_calls,
+                model=completed.model,
+                finish_reason=completed.finish_reason,
+                prompt_tokens=completed.prompt_tokens,
+                completion_tokens=completed.completion_tokens,
+                total_tokens=completed.total_tokens,
+                response_id=completed.response_id,
+            )
             llm_results.append(result)
 
             if result.refusal is not None:
-                raise ToolLoopProtocolError(f"Модель отказалась отвечать: {result.refusal}")
+                raise ToolLoopProtocolError(
+                    f"Модель отказалась отвечать: {result.refusal}"
+                )
 
             if result.finish_reason == "stop":
                 if result.tool_calls:
-                    raise ToolLoopProtocolError("Текстовый ответ содержит tool calls.")
+                    raise ToolLoopProtocolError(
+                        "Текстовый ответ содержит tool calls."
+                    )
 
                 text = self._require_text(result)
-                return self._build_result(
-                    text=text,
-                    llm_results=llm_results,
-                    tool_names=tool_names,
-                    audit_records=audit_records,
-                    confirmation=None,
+                yield ToolLoopStreamCompleted(
+                    result=self._build_result(
+                        text=text,
+                        llm_results=llm_results,
+                        tool_names=tool_names,
+                        audit_records=audit_records,
+                        confirmation=None,
+                    )
                 )
+                return
 
             if result.finish_reason != "tool_calls":
-                raise ToolLoopProtocolError(f"Неожиданная причина завершения: {result.finish_reason}.")
+                raise ToolLoopProtocolError(
+                    "Неожиданная причина завершения: "
+                    f"{result.finish_reason}."
+                )
 
             if len(result.tool_calls) != 1:
-                raise ToolLoopProtocolError("Ожидался ровно один tool call на шаг.")
+                raise ToolLoopProtocolError(
+                    "Ожидался ровно один tool call на шаг."
+                )
+
+            if text_parts:
+                raise ToolLoopProtocolError(
+                    "Вызов инструмента неожиданно содержит текст."
+                )
 
             if step == self._max_steps:
-                raise ToolLoopLimitError("Модель запросила инструмент на последнем разрешённом шаге.")
+                raise ToolLoopLimitError(
+                    "Модель запросила инструмент на последнем "
+                    "разрешённом шаге."
+                )
 
             tool_call = result.tool_calls[0]
-            conversation.append(self._build_tool_call_message(result, tool_call))
+            conversation.append(
+                self._build_tool_call_message(result, tool_call)
+            )
 
             try:
                 execution = self._executor.execute(tool_call)
             except ToolConfirmationRequiredError as error:
                 audit_records.append(error.audit)
-                return self._build_result(
-                    text=self._build_confirmation_text(
-                        error.request
-                    ),
-                    llm_results=llm_results,
-                    tool_names=tool_names,
-                    audit_records=audit_records,
-                    confirmation=error.request,
+                confirmation_text = self._build_confirmation_text(
+                    error.request
                 )
+                yield ToolLoopTextDelta(text=confirmation_text)
+                yield ToolLoopStreamCompleted(
+                    result=self._build_result(
+                        text=confirmation_text,
+                        llm_results=llm_results,
+                        tool_names=tool_names,
+                        audit_records=audit_records,
+                        confirmation=error.request,
+                    )
+                )
+                return
             except ToolExecutionError as error:
-                raise ToolLoopExecutionError(str(error), error.audit) from error
+                raise ToolLoopExecutionError(
+                    str(error),
+                    error.audit,
+                ) from error
 
             tool_names.append(tool_call.name)
             audit_records.append(execution.audit)
@@ -169,7 +277,9 @@ class BoundedToolLoop:
                 }
             )
 
-        raise ToolLoopLimitError("Цикл завершился без финального ответа.")
+        raise ToolLoopLimitError(
+            "Цикл завершился без финального ответа."
+        )
 
     @staticmethod
     def _build_tool_call_message(result: LLMResult, tool_call: ToolCall) -> Message:
