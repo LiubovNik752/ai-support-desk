@@ -26,6 +26,10 @@ class LLMRateLimitError(LLMClientError):
     pass
 
 
+class LLMCapacityError(LLMClientError):
+    pass
+
+
 class LLMTimeoutError(LLMClientError):
     pass
 
