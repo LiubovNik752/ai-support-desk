@@ -7,6 +7,7 @@ from app.api.errors import register_error_handlers
 from app.api.middleware import add_request_id
 from app.api.routes.chat import router as chat_router
 from app.api.routes.documents import router as documents_router
+from app.observability.logging import configure_application_logging
 
 
 def create_api() -> FastAPI:
@@ -23,6 +24,5 @@ def create_api() -> FastAPI:
     application.include_router(documents_router)
     return application
 
-
+configure_application_logging()
 app = create_api()
-
