@@ -3,7 +3,7 @@ from fastapi import APIRouter, Depends, status
 
 from app.application import ApplicationContainer
 from app.api.dependencies import get_container
-from app.api.schemas.common import TokenUsageResponse
+from app.api.schemas.common import TokenUsageResponse, build_token_usage_response
 from app.api.schemas.support_requests import (
     SupportRequestAnalysisResponse,
     SupportRequestAnalyzeRequest,
@@ -61,10 +61,11 @@ def analyze_support_request(
         prompt_id=result.prompt_id,
         prompt_version=result.prompt_version,
         elapsed_seconds=result.elapsed_seconds,
-        usage=TokenUsageResponse(
+        usage=build_token_usage_response(
             prompt_tokens=result.prompt_tokens,
             completion_tokens=result.completion_tokens,
             total_tokens=result.total_tokens,
+            cost_estimator=container.cost_estimator,
         ),
         repair_attempts=result.repair_attempts,
     )

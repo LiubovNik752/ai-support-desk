@@ -22,6 +22,7 @@ from app.llm.errors import (
     LLMRequestError,
     LLMTimeoutError,
 )
+from app.llm.limits import LLMConcurrencyLimiter
 
 
 Message = dict[str, Any]
@@ -80,6 +81,12 @@ class LLMClient:
             ssl_context.load_verify_locations(cafile=certifi.where())
             ssl_context.load_verify_locations(cafile=settings.llm_ca_file)
             http_client = DefaultHttpxClient(verify=ssl_context)
+            self._limiter = LLMConcurrencyLimiter(
+                max_concurrent_requests=(
+                    settings.llm_max_concurrent_requests
+                ),
+                queue_timeout_seconds=settings.llm_queue_timeout_seconds,
+            )
 
         self._client = OpenAI(
             base_url=str(settings.base_url),
@@ -90,10 +97,11 @@ class LLMClient:
         )
 
     def generate(self, messages: list[Message]) -> LLMResult:
-        try:
-            return self._generate_once(messages)
-        except openai.APIError as error:
-            raise self._convert_error(error) from error
+        with self._limiter.slot():
+            try:
+                return self._generate_once(messages)
+            except openai.APIError as error:
+                raise self._convert_error(error) from error
 
     def generate_structured(
             self,
@@ -101,14 +109,15 @@ class LLMClient:
             schema_name: str,
             schema: JsonSchema,
     ) -> LLMResult:
-        try:
-            return self._generate_structured_once(
-                messages=messages,
-                schema_name=schema_name,
-                schema=schema,
-            )
-        except openai.APIError as error:
-            raise self._convert_error(error) from error
+        with self._limiter.slot():
+            try:
+                return self._generate_structured_once(
+                    messages=messages,
+                    schema_name=schema_name,
+                    schema=schema,
+                )
+            except openai.APIError as error:
+                raise self._convert_error(error) from error
 
     def generate_with_tools(
             self,
@@ -116,14 +125,15 @@ class LLMClient:
             tools: list[ToolDefinition],
             tool_choice: Literal["auto", "none"] = "auto",
     ) -> LLMResult:
-        try:
-            return self._generate_with_tools_once(
-                messages=messages,
-                tools=tools,
-                tool_choice=tool_choice,
-            )
-        except openai.APIError as error:
-            raise self._convert_error(error) from error
+        with self._limiter.slot():
+            try:
+                return self._generate_with_tools_once(
+                    messages=messages,
+                    tools=tools,
+                    tool_choice=tool_choice,
+                )
+            except openai.APIError as error:
+                raise self._convert_error(error) from error
 
     def stream(
             self,
@@ -131,14 +141,15 @@ class LLMClient:
             tools: list[ToolDefinition] | None = None,
             tool_choice: Literal["auto", "none"] = "auto",
     ) -> Generator[LLMStreamEvent, None, None]:
-        try:
-            yield from self._stream_once(
-                messages=messages,
-                tools=tools,
-                tool_choice=tool_choice,
-            )
-        except openai.APIError as error:
-            raise self._convert_error(error) from error
+        with self._limiter.slot():
+            try:
+                yield from self._stream_once(
+                    messages=messages,
+                    tools=tools,
+                    tool_choice=tool_choice,
+                )
+            except openai.APIError as error:
+                raise self._convert_error(error) from error
 
     def generate_vision_structured(
             self,
@@ -147,15 +158,16 @@ class LLMClient:
             schema_name: str,
             schema: JsonSchema,
     ) -> LLMResult:
-        try:
-            return self._generate_vision_structured_once(
-                instructions=instructions,
-                content=content,
-                schema_name=schema_name,
-                schema=schema,
-            )
-        except openai.APIError as error:
-            raise self._convert_error(error) from error
+        with self._limiter.slot():
+            try:
+                return self._generate_vision_structured_once(
+                    instructions=instructions,
+                    content=content,
+                    schema_name=schema_name,
+                    schema=schema,
+                )
+            except openai.APIError as error:
+                raise self._convert_error(error) from error
 
     def _generate_once(self, messages: list[Message]) -> LLMResult:
         response = self._client.chat.completions.create(

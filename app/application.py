@@ -47,6 +47,7 @@ from app.files.images.preparation import (
 )
 from app.services.image_content_analyzer import ImageContentAnalyzer
 from app.files.upload_storage import UploadedFileStorage
+from app.llm.cost import LLMCostEstimator
 
 
 @dataclass
@@ -57,6 +58,7 @@ class ApplicationContainer:
     document_ai_service: DocumentAIService
     upload_storage: UploadedFileStorage
     llm_client: LLMClient
+    cost_estimator: LLMCostEstimator
     tool_executor: ToolExecutor
     upload_runtime: TemporaryDirectory[str]
 
@@ -135,6 +137,16 @@ def build_document_ai_service(
 def build_application(settings: Settings) -> ApplicationContainer:
     llm_client = LLMClient(settings)
 
+    cost_estimator = LLMCostEstimator(
+        input_price_per_million=(
+            settings.llm_input_price_per_million
+        ),
+        output_price_per_million=(
+            settings.llm_output_price_per_million
+        ),
+        currency=settings.llm_cost_currency,
+    )
+
     upload_runtime = TemporaryDirectory(
         prefix="ai-support-api-"
     )
@@ -182,4 +194,5 @@ def build_application(settings: Settings) -> ApplicationContainer:
         llm_client=llm_client,
         tool_executor=tool_executor,
         upload_runtime=upload_runtime,
+        cost_estimator=cost_estimator,
     )

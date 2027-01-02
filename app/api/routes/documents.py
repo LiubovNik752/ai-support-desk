@@ -11,7 +11,7 @@ from fastapi import (
 
 from app.api.dependencies import get_container
 from app.api.errors import ApiError
-from app.api.schemas.common import TokenUsageResponse
+from app.api.schemas.common import build_token_usage_response
 from app.api.schemas.documents import (
     DocumentAnalysisResponse,
     DocumentAnalyzeResponse,
@@ -135,10 +135,11 @@ def analyze_file(
         prompt_version=result.prompt_version,
         model_calls=result.model_calls,
         elapsed_seconds=result.elapsed_seconds,
-        usage=TokenUsageResponse(
+        usage=build_token_usage_response(
             prompt_tokens=result.prompt_tokens,
             completion_tokens=result.completion_tokens,
             total_tokens=result.total_tokens,
+            cost_estimator=container.cost_estimator,
         ),
         response_id=result.response_id,
     )

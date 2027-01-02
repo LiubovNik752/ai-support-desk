@@ -6,7 +6,7 @@ from app.api.sse import encode_sse
 from app.application import ApplicationContainer
 from app.api.dependencies import get_container
 from app.api.errors import ApiError
-from app.api.schemas.common import TokenUsageResponse
+from app.api.schemas.common import build_token_usage_response
 from app.api.schemas.chat import (
     ChatHistoryMessageResponse,
     ChatReplyRequest,
@@ -154,10 +154,11 @@ def reply_to_chat(
         prompt_id=result.prompt_id,
         prompt_version=result.prompt_version,
         elapsed_seconds=result.elapsed_seconds,
-        usage=TokenUsageResponse(
+        usage=build_token_usage_response(
             prompt_tokens=result.prompt_tokens,
             completion_tokens=result.completion_tokens,
             total_tokens=result.total_tokens,
+            cost_estimator=container.cost_estimator,
         ),
         tool_calls_count=result.tool_calls_count,
         tool_names=list(result.tool_names),
@@ -328,12 +329,11 @@ async def _stream_chat_events(
                         prompt_id=result.prompt_id,
                         prompt_version=result.prompt_version,
                         elapsed_seconds=result.elapsed_seconds,
-                        usage=TokenUsageResponse(
+                        usage=build_token_usage_response(
                             prompt_tokens=result.prompt_tokens,
-                            completion_tokens=(
-                                result.completion_tokens
-                            ),
+                            completion_tokens=result.completion_tokens,
                             total_tokens=result.total_tokens,
+                            cost_estimator=container.cost_estimator,
                         ),
                         tool_calls_count=result.tool_calls_count,
                         tool_names=list(result.tool_names),

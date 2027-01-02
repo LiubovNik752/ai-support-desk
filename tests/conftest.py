@@ -4,17 +4,25 @@ from types import SimpleNamespace
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from decimal import Decimal
 
 from app.api.dependencies import get_container
 from app.api.main import create_api
 from app.chat_history import SlidingWindowHistory, TokenCounter
 from app.services.chat_service import ChatService
 from tests.fakes import FakeToolLoop, UnusedSummaryService
+from app.llm.cost import LLMCostEstimator
 
 
 @pytest.fixture
 def fake_container() -> SimpleNamespace:
-    return SimpleNamespace()
+    return SimpleNamespace(
+        cost_estimator=LLMCostEstimator(
+            input_price_per_million=Decimal("2"),
+            output_price_per_million=Decimal("8"),
+            currency="RUB",
+        )
+    )
 
 
 @pytest.fixture

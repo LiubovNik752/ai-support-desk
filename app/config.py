@@ -1,7 +1,8 @@
 from pathlib import Path
 from typing import Literal
+from decimal import Decimal
 
-from pydantic import AnyHttpUrl, Field, FilePath, SecretStr
+from pydantic import AnyHttpUrl, Field, FilePath, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -15,7 +16,7 @@ class Settings(BaseSettings):
         validation_alias="BASE_URL",
     )
     model: str = Field(
-        default="gpt-4.1", #"GigaChat-4-708B-A41B",
+        default="gpt-4.1",  # "GigaChat-4-708B-A41B",
         min_length=1,
         validation_alias="MODEL",
     )
@@ -45,7 +46,32 @@ class Settings(BaseSettings):
         gt=0.0,
         validation_alias="STREAM_TIMEOUT_SECONDS",
     )
-
+    llm_max_concurrent_requests: int = Field(
+        default=4,
+        gt=0,
+        validation_alias="LLM_MAX_CONCURRENT_REQUESTS",
+    )
+    llm_input_price_per_million: Decimal | None = Field(
+        default=None,
+        ge=0,
+        validation_alias="LLM_INPUT_PRICE_PER_MILLION",
+    )
+    llm_output_price_per_million: Decimal | None = Field(
+        default=None,
+        ge=0,
+        validation_alias="LLM_OUTPUT_PRICE_PER_MILLION",
+    )
+    llm_cost_currency: str = Field(
+        default="RUB",
+        min_length=3,
+        max_length=3,
+        validation_alias="LLM_COST_CURRENCY",
+    )
+    llm_queue_timeout_seconds: float = Field(
+        default=5.0,
+        gt=0.0,
+        validation_alias="LLM_QUEUE_TIMEOUT_SECONDS",
+    )
     max_retries: int = Field(default=2, ge=0, le=5, validation_alias="MAX_RETRIES")
     app_env: Literal["development", "test", "production"] = Field(
         default="development",
@@ -60,9 +86,23 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=Path(__file__).resolve().parents[1] / ".env",
         env_file_encoding="utf-8",
-        env_ignore_empty=True, # считает пустые значения отсутствующими
-        extra="ignore", # разрешает хранить в .env переменные других инструментов, которые не описаны в этом классе
+        env_ignore_empty=True,  # считает пустые значения отсутствующими
+        extra="ignore",  # разрешает хранить в .env переменные других инструментов, которые не описаны в этом классе
     )
+
+    @model_validator(mode="after")
+    def validate_llm_pricing(self) -> "Settings":
+        input_price_is_set = (
+                self.llm_input_price_per_million is not None
+        )
+        output_price_is_set = (
+                self.llm_output_price_per_million is not None
+        )
+
+        if input_price_is_set != output_price_is_set:
+            raise ValueError("Нужно указать обе цены модели или не указывать ни одной.")
+
+        return self
 
     tool_max_steps: int = Field(
         default=3,
